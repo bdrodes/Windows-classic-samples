@@ -57,7 +57,8 @@ jobs:
             if ($LASTEXITCODE -eq 0) { $ok++; "compiled: $u" } else { "FAILED: $u (exit $LASTEXITCODE)" }
           }
           "compiled $ok of $($units.Count)"
-          if ($ok -eq 0) { exit 1 }
+          # Every unit must compile: a database missing one would silently lack the calls it is built for.
+          if ($ok -ne $units.Count) { exit 1 }
 
       # Uploads the database to code scanning (default branch); ciso/cbom downloads it with
       # GET /repos/bdrodes/Windows-classic-samples/code-scanning/codeql/databases/cpp.
