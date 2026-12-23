@@ -1,8 +1,10 @@
-# Builds a Windows-extracted CodeQL C/C++ database of Windows-classic-samples' CryptoAPI samples for ciso/cbom's
-# real-world databases (#1714). Runs in the fork bdrodes/Windows-classic-samples as
+# Builds Windows-extracted CodeQL C/C++ databases of Windows-classic-samples' CryptoAPI samples for ciso/cbom's
+# real-world databases (#1714), one per sample program (#3963). Runs in the fork bdrodes/Windows-classic-samples as
 # .github/workflows/cbom-codeql-windows.yml; see tools/realworld_dbs/README.md.
 # Why: these samples call crypt32 APIs no downloadable Windows-built database had: CryptEncryptMessage,
 # CryptDecryptMessage, CertCreateSelfSignCertificate, CryptSignAndEncodeCertificate, CryptImportPublicKeyInfo(Ex2).
+# Why one database per program: extracted together, six samples' `wmain` became one Function with six bodies, for which
+# CodeQL builds no IR, so no data flow crossed any sample's entry point (#3963).
 # Only the listed translation units are compiled (/c, no link): the samples' Visual Studio 2008 projects are obsolete.
 name: cbom-codeql-windows
 
@@ -19,7 +21,32 @@ permissions:
 
 jobs:
   codeql:
+    name: ${{ matrix.sample }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # `units` are paths under Samples/Win7Samples: together, the ten units the single database had. drt has only the
+        # program's CryptoAPI wrapper file, not DrtSdkSample.cpp, which holds its main.
+        include:
+          - sample: certsign
+            units: security/cryptoapi/CertSign/CPP/Sign.cpp
+          - sample: cms-encrypt
+            units: security/cryptoapi/encryptmessage/cpp/cms_encrypt.cpp
+          - sample: createcert
+            units: security/cryptoapi/CreateCertificate/CPP/createcert.cpp
+          - sample: cryptxml
+            units: >-
+              security/cryptoapi/cryptxml/CPP/CryptXml.cpp
+              security/cryptoapi/cryptxml/CPP/resolver.cpp
+              security/cryptoapi/cryptxml/CPP/sign.cpp
+              security/cryptoapi/cryptxml/CPP/verify.cpp
+          - sample: drt
+            units: netds/peertopeer/DRT/CAPIWrappers.cpp
+          - sample: rsacert
+            units: security/cryptoapi/encryptdecrypt/rsacert/RSACert.cpp
+          - sample: signhash
+            units: security/cryptoapi/signhash/SignHash.cpp
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,18 +65,12 @@ jobs:
           build-mode: manual
           tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-win64.tar.gz
 
-      - name: Compile the CryptoAPI samples (MSVC, compile only)
+      - name: Compile the sample (MSVC, compile only)
         shell: pwsh
+        env:
+          UNITS: ${{ matrix.units }}
         run: |
-          $c = 'Samples/Win7Samples/security/cryptoapi'
-          $units = @(
-            "$c/encryptmessage/cpp/cms_encrypt.cpp",
-            "$c/CreateCertificate/CPP/createcert.cpp",
-            "$c/CertSign/CPP/Sign.cpp",
-            "$c/signhash/SignHash.cpp",
-            "$c/encryptdecrypt/rsacert/RSACert.cpp",
-            "$c/cryptxml/CPP/CryptXml.cpp", "$c/cryptxml/CPP/resolver.cpp", "$c/cryptxml/CPP/sign.cpp", "$c/cryptxml/CPP/verify.cpp",
-            "Samples/Win7Samples/netds/peertopeer/DRT/CAPIWrappers.cpp")
+          $units = @($env:UNITS -split '\s+' | Where-Object { $_ } | ForEach-Object { "Samples/Win7Samples/$_" })
           $ok = 0
           foreach ($u in $units) {
             $dir = Split-Path $u -Parent
@@ -58,18 +79,21 @@ jobs:
           }
           "compiled $ok of $($units.Count)"
           # Every unit must compile: a database missing one would silently lack the calls it is built for.
-          if ($ok -ne $units.Count) { exit 1 }
+          if ($units.Count -eq 0 -or $ok -ne $units.Count) { exit 1 }
 
-      # Uploads the database to code scanning (default branch); ciso/cbom downloads it with
-      # GET /repos/bdrodes/Windows-classic-samples/code-scanning/codeql/databases/cpp.
+      # Finalizes the database only. Code scanning keeps one C/C++ database per repository, so none of the seven is
+      # uploaded there: ciso/cbom takes each from this run's artifacts.
       - uses: github/codeql-action/analyze@v4
         with:
-          category: cbom-windows
-          upload-database: true
+          category: cbom-windows-${{ matrix.sample }}
+          skip-queries: true
+          upload: never
+          upload-database: false
 
-      - name: Keep the database as an artifact too
+      - name: Keep the database as an artifact
         uses: actions/upload-artifact@v4
         with:
-          name: codeql-db-cpp
+          name: codeql-db-cpp-${{ matrix.sample }}
           path: ${{ runner.temp }}/codeql_databases/cpp
           retention-days: 14
+          if-no-files-found: error
